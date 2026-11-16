@@ -3855,6 +3855,8 @@ document.getElementById('printPayslipBtn').addEventListener('click', () => {
 /* ================= WHATSAPP BOT INTEGRATION ================= */
 const WHATSAPP_API_URL = 'https://whatsapp-bot-production-120a.up.railway.app/api/send';
 const WHATSAPP_API_TOKEN = '0d3c71956e03523f9f588c15a68a4a999ab522f8ce651b6e';
+// מופיע בבוט בחלון "מערכות" - בלי זה ההודעה מסווגת לפי ניחוש (או "לא ידוע").
+const WHATSAPP_SOURCE = 'מערכת בונוסים - שיקוף שכר';
 // גרסת הדף - חייבת להתאים בדיוק ל-required_version ב-app_meta לפני כל שליחת
 // וואטסאפ. מטרה: טאב ישן ש"נשכח" פתוח (עם תבנית/קוד מיושן) לא יוכל לשלוח בשקט
 // דרך ה-API הפתוח - הוא ייחסם עד שירעננו את הדף ויקבל את הקוד העדכני.
@@ -3934,7 +3936,7 @@ async function sendWhatsAppMessage(phone, message) {
     const res = await fetch(WHATSAPP_API_URL, {
       method: 'POST',
 headers: { 'Content-Type': 'application/json', 'Authorization': `Bearer ${WHATSAPP_API_TOKEN}` },
-      body: JSON.stringify({ phone: normalized, message: cleanMessage })
+      body: JSON.stringify({ phone: normalized, message: cleanMessage, source: WHATSAPP_SOURCE })
     });
     let bodyText = '';
     try { bodyText = await res.text(); } catch (e) { /* ignore */ }
