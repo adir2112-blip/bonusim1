@@ -5943,11 +5943,13 @@ async function renderTekinaReportForMonth(monthKey) {
       return;
     }
 
-    const [{ data: dailyRows }, { data: transferRows }, { workDays: defaultWorkDays, rangeEnd }, { data: prevDailyRows }] = await Promise.all([
+    const [{ data: dailyRows }, { data: transferRows }, { workDays: defaultWorkDays, rangeEnd }, { data: prevDailyRows }, { data: empTransferRows }, { data: batchEmps }] = await Promise.all([
       sb.from('tekina_report_daily').select('department, value, workdays, workdays_baseline_date').eq('month', monthKey),
       sb.from('tekina_report_transfers').select('from_department, to_department, amount').eq('month', monthKey),
       computeBatchWorkDays(entry.batchId),
       sb.from('tekina_report_daily').select('department, month, value').lt('month', monthKey).not('value', 'is', null).order('month', { ascending: false }),
+      sb.from('employee_hours_transfers').select('emp_id, hours, to_department').eq('month', monthKey),
+      sb.from('reflection_employees').select('emp_id, full_name, department').eq('batch_id', entry.batchId),
     ]);
     const dailyByDept = new Map((dailyRows || []).map(r => [r.department, r]));
     // תקינה יומית שלא הוגדרה לחודש הזה ממשיכה מהחודש האחרון שהוגדרה בו -
@@ -5973,6 +5975,26 @@ async function renderTekinaReportForMonth(monthKey) {
       outMap.set(t.to_department, (outMap.get(t.to_department) || 0) + Number(t.amount));
     }
 
+    // פירוט לפי נציג לכל זוג "ממחלקה|למחלקה" - מגיע מהייבוא האוטומטי
+    // (employee_hours_transfers). מחלקת המקור נלקחת ממחלקת הנציג בדיווח.
+    const deptKeyByFilter = new Map(items.map(i => [i.dept_filter, i.department]));
+    const empById = new Map((batchEmps || []).map(e => [String(e.emp_id), e]));
+    const empNamesByPair = new Map();
+    for (const t of (empTransferRows || [])) {
+      const emp = empById.get(String(t.emp_id));
+      if (!emp) continue;
+      const fromKey = deptKeyByFilter.get(emp.department) || emp.department;
+      const key = `${fromKey}|${t.to_department}`;
+      if (!empNamesByPair.has(key)) empNamesByPair.set(key, []);
+      empNamesByPair.get(key).push({ name: (emp.full_name || '').trim(), hours: Number(t.hours) || 0 });
+    }
+    const empBreakdown = (fromKey, toKey) => {
+      const list = (empNamesByPair.get(`${fromKey}|${toKey}`) || []).filter(e => e.hours > 0);
+      if (!list.length) return '';
+      list.sort((a, b) => b.hours - a.hours);
+      return ` (${list.map(e => `${e.name} ${fmtTekina(e.hours)} שעות`).join(', ')})`;
+    };
+
     badge.textContent = `מבוסס על: ${entry.batchLabel} · ${defaultWorkDays} ימי עבודה מחושבים (בניכוי חגים)`;
 
     tbody.innerHTML = '';
@@ -5991,10 +6013,10 @@ async function renderTekinaReportForMonth(monthKey) {
 
       const notesParts = [];
       for (const [from, amt] of (inboundByDept.get(item.department) || new Map())) {
-        notesParts.push(`${fmtTekina(amt)} שעות התקבלו מ${deptLabel.get(from) || from}`);
+        notesParts.push(`${fmtTekina(amt)} שעות התקבלו מ${deptLabel.get(from) || from}${empBreakdown(from, item.department)}`);
       }
       for (const [to, amt] of (outboundByDept.get(item.department) || new Map())) {
-        notesParts.push(`${fmtTekina(amt)} שעות הועברו ל${deptLabel.get(to) || to}`);
+        notesParts.push(`${fmtTekina(amt)} שעות הועברו ל${deptLabel.get(to) || to}${empBreakdown(item.department, to)}`);
       }
       const hasTransfers = notesParts.length > 0;
 
