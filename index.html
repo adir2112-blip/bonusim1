@@ -5823,12 +5823,24 @@ function renderTekinaCard(setting, computed) {
 }
 
 /* ================= דוח תקינה אדיר (טבלה מרוכזת לפי פעילות) ================= */
-async function computeTekinaReportItem(item, batchId) {
+// exclude_names: "שם" מוחרג תמיד; "שם@YYYY-MM" מוחרג רק מהחודש הזה והלאה
+// (חודשים קודמים נשארים כמו שהיו).
+function activeTekinaExcludeNames(item, monthKey) {
+  const names = new Set();
+  for (const raw of (item.exclude_names || [])) {
+    const [name, fromMonth] = raw.split('@').map(s => s.trim());
+    if (!name) continue;
+    if (!fromMonth || !monthKey || monthKey >= fromMonth) names.add(name);
+  }
+  return names;
+}
+
+async function computeTekinaReportItem(item, batchId, monthKey) {
   const { data: deptEmps, error } = await sb.from('reflection_employees')
     .select('id, full_name').eq('batch_id', batchId).eq('department', item.dept_filter);
   if (error) throw error;
 
-  const excludeNames = new Set((item.exclude_names || []).map(n => n.trim()));
+  const excludeNames = activeTekinaExcludeNames(item, monthKey);
   const includedEmps = (deptEmps || []).filter(e => !excludeNames.has((e.full_name || '').trim()));
   const includedIds = includedEmps.map(e => e.id);
 
@@ -6050,7 +6062,7 @@ async function renderTekinaReportForMonth(monthKey) {
     tbody.innerHTML = '';
     let grandTotal = 0;
     for (const item of items) {
-      const computed = await computeTekinaReportItem(item, entry.batchId);
+      const computed = await computeTekinaReportItem(item, entry.batchId, monthKey);
       const adjustment = adjustmentByDept.get(item.department) || 0;
       const displayedHours = computed.totalHours + adjustment;
       grandTotal += displayedHours;
@@ -6217,7 +6229,7 @@ async function loadTekinaByMonth() {
       const parts = [];
       for (const monthKey of monthKeys) {
         const { batchId, defaultWorkDays, rangeEnd, dailyByDept, adjustmentByDept } = monthCache.get(monthKey);
-        const computed = await computeTekinaReportItem(item, batchId);
+        const computed = await computeTekinaReportItem(item, batchId, monthKey);
         const saved = dailyByDept.get(item.department);
         const workDays = await computeEffectiveWorkDays(defaultWorkDays, rangeEnd, saved);
         const displayedHours = computed.totalHours + (adjustmentByDept.get(item.department) || 0);
