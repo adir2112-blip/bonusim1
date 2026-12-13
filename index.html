@@ -4857,7 +4857,7 @@ async function loadReflectionBatchFromDb(batchId) {
   const transferByEmpId = {};
   try {
     const { data: batchRow } = await sb.from('reflection_batches').select('created_at').eq('id', batchId).single();
-    const month = batchRow ? batchRow.created_at.slice(0, 7) : null;
+    const month = batchRow ? batchMonthKey(batchRow.created_at) : null;
     if (month) {
       const [{ data: transferRows }, { data: reportItems }] = await Promise.all([
         sb.from('employee_hours_transfers').select('emp_id, hours, to_department').eq('month', month),
@@ -5525,13 +5525,22 @@ function businessDaysBetween(startStr, endStr, excludeDates) {
   return count;
 }
 
+// החודש שהדיווח *מכסה*, לא החודש שבו הועלה: האוטומציה מושכת כל יום מה-1
+// לחודש עד אתמול, אז דיווח שהועלה ב-1 לחודש הוא בעצם החודש הקודם המלא
+// (01-30/11 הועלה ב-1.12). לכן: התאריך המקומי (ישראל) של ההעלאה פחות יום.
+function batchMonthKey(createdAt) {
+  const local = new Date(new Date(createdAt).toLocaleString('en-US', { timeZone: 'Asia/Jerusalem' }));
+  local.setDate(local.getDate() - 1);
+  return `${local.getFullYear()}-${String(local.getMonth() + 1).padStart(2, '0')}`;
+}
+
 async function computeTekinaForDept(setting) {
   const { data: batches, error: batchErr } = await sb.from('reflection_batches')
     .select('id, label, created_at').order('created_at', { ascending: false }).limit(1);
   if (batchErr) throw batchErr;
   if (!batches || !batches.length) return null;
   const batchId = batches[0].id;
-  const monthKey = batches[0].created_at.slice(0, 7);
+  const monthKey = batchMonthKey(batches[0].created_at);
 
   const { data: allEmps, error: allEmpErr } = await sb.from('reflection_employees').select('id, department').eq('batch_id', batchId);
   if (allEmpErr) throw allEmpErr;
@@ -5963,7 +5972,7 @@ async function loadTekinaReportItems() {
 
     tekinaReportMonths = new Map();
     for (const b of batches) {
-      const monthKey = b.created_at.slice(0, 7);
+      const monthKey = batchMonthKey(b.created_at);
       tekinaReportMonths.set(monthKey, { batchId: b.id, batchLabel: b.label, createdAt: b.created_at }); // later batches overwrite - we want the latest per month
     }
     const monthKeys = [...tekinaReportMonths.keys()].sort((a, b) => b.localeCompare(a));
@@ -6200,7 +6209,7 @@ async function loadTekinaByMonth() {
       return;
     }
     const batchIdByMonth = new Map(); // monthKey -> latest batch id for that month
-    for (const b of batches) batchIdByMonth.set(b.created_at.slice(0, 7), b.id);
+    for (const b of batches) batchIdByMonth.set(batchMonthKey(b.created_at), b.id);
     const monthKeys = [...batchIdByMonth.keys()].sort((a, b) => b.localeCompare(a)); // החדש ביותר קודם
 
     // לכל חודש: אותם נתוני בסיס (ימי עבודה אפקטיביים כולל בסיס ידני, ומעברי
