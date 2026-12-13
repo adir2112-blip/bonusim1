@@ -6124,6 +6124,12 @@ async function renderTekinaReportForMonth(monthKey) {
     // (employee_hours_transfers). מחלקת המקור נלקחת ממחלקת הנציג בדיווח.
     const deptKeyByFilter = new Map(items.map(i => [i.dept_filter, i.department]));
     const empById = new Map((batchEmps || []).map(e => [String(e.emp_id), e]));
+    // נציג שעזב באמצע החודש לא נמצא בדיווח האחרון - לוקחים את השם והמחלקה
+    // שלו מאותו חישוב שסופר לו את השעות (computeTekinaDeptHours).
+    const monthDeptHours = await computeTekinaDeptHours(entry.batchId, monthKey);
+    for (const [dept, m] of monthDeptHours) {
+      for (const [id, v] of m) if (!empById.has(id)) empById.set(id, { emp_id: id, full_name: v.name, department: dept });
+    }
     const empNamesByPair = new Map();
     for (const t of (empTransferRows || [])) {
       const emp = empById.get(String(t.emp_id));
