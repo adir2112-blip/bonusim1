@@ -5577,10 +5577,31 @@ function computeTekinaDeptHours(batchId, monthKey) {
       if (!m.has(key)) m.set(key, { name: (emp.full_name || '').trim(), hours: 0 });
       m.get(key).hours += hours;
     };
-    for (const e of (emps || [])) add(e.department, e, 0); // נציג בלי ימים עדיין נספר במחלקה הנוכחית
-    if (emps && emps.length) {
-      const empById = new Map(emps.map(e => [e.id, e]));
-      const days = await fetchAllRows(sb.from('reflection_days').select('employee_id, work_date, hours').in('employee_id', emps.map(e => e.id)));
+    // נציג שעזב באמצע החודש נעלם מהדיווחים של סינריון (הם מציגים רק עובדים
+    // פעילים) - בלי זה כל השעות שלו בחודש נעלמות. לוקחים אותו מהדיווח האחרון
+    // של החודש שבו הוא עוד הופיע.
+    const inTarget = new Set((emps || []).map(e => String(e.emp_id)));
+    const leaverBatchByEmp = new Map(); // emp_id -> batch_id (האחרון בחודש)
+    if (relevant.length) {
+      const histRows = await fetchAllRows(sb.from('reflection_employees').select('batch_id, emp_id').in('batch_id', relevant.map(b => b.id)));
+      for (const r of histRows) {
+        const key = String(r.emp_id);
+        if (inTarget.has(key)) continue;
+        const prev = leaverBatchByEmp.get(key);
+        if (!prev || orderByBatch.get(r.batch_id) > orderByBatch.get(prev)) leaverBatchByEmp.set(key, r.batch_id);
+      }
+    }
+    const leaverRows = [];
+    for (const [empId, bId] of leaverBatchByEmp) {
+      const { data } = await sb.from('reflection_employees').select('id, emp_id, full_name, department').eq('batch_id', bId).eq('emp_id', empId);
+      leaverRows.push(...(data || []));
+    }
+    const allEmps = [...(emps || []), ...leaverRows];
+
+    for (const e of allEmps) add(e.department, e, 0); // נציג בלי ימים עדיין נספר במחלקה הנוכחית
+    if (allEmps.length) {
+      const empById = new Map(allEmps.map(e => [e.id, e]));
+      const days = await fetchAllRows(sb.from('reflection_days').select('employee_id, work_date, hours').in('employee_id', allEmps.map(e => e.id)));
       for (const d of days) {
         const e = empById.get(d.employee_id);
         if (!e) continue;
