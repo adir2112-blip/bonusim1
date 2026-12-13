@@ -5528,10 +5528,77 @@ function businessDaysBetween(startStr, endStr, excludeDates) {
 // החודש שהדיווח *מכסה*, לא החודש שבו הועלה: האוטומציה מושכת כל יום מה-1
 // לחודש עד אתמול, אז דיווח שהועלה ב-1 לחודש הוא בעצם החודש הקודם המלא
 // (01-30/11 הועלה ב-1.12). לכן: התאריך המקומי (ישראל) של ההעלאה פחות יום.
-function batchMonthKey(createdAt) {
+function batchCoverEnd(createdAt) {
   const local = new Date(new Date(createdAt).toLocaleString('en-US', { timeZone: 'Asia/Jerusalem' }));
   local.setDate(local.getDate() - 1);
-  return `${local.getFullYear()}-${String(local.getMonth() + 1).padStart(2, '0')}`;
+  return `${local.getFullYear()}-${String(local.getMonth() + 1).padStart(2, '0')}-${String(local.getDate()).padStart(2, '0')}`;
+}
+function batchMonthKey(createdAt) {
+  return batchCoverEnd(createdAt).slice(0, 7);
+}
+
+// שעות לפי מחלקה לדיווח מסוים, כשכל יום עבודה משויך למחלקה שהנציג היה רשום
+// בה בדיווח הראשון שכיסה את אותו יום - לא למחלקה הנוכחית שלו. כך נציג שעבר
+// מחלקה באמצע החודש לא "לוקח איתו" את הימים הקודמים: הם נשארים במחלקה שבה
+// עבד אז, והמעבר חל רק מהיום שבו קרה. (סינריון משייך את כל החודש למחלקה
+// הנוכחית, אבל יש לנו צילום יומי של הדיווח, אז אפשר לשחזר.)
+// מחזיר Map: dept_filter -> Map(emp_id -> { name, hours })
+const tekinaDeptHoursCache = new Map();
+function computeTekinaDeptHours(batchId, monthKey) {
+  const cached = tekinaDeptHoursCache.get(batchId);
+  if (cached && Date.now() - cached.at < 60000) return cached.promise;
+  const promise = (async () => {
+    const { data: batches, error: bErr } = await sb.from('reflection_batches').select('id, created_at').order('created_at', { ascending: true });
+    if (bErr) throw bErr;
+    const target = (batches || []).find(b => b.id === batchId);
+    const relevant = (batches || []).filter(b => batchMonthKey(b.created_at) === monthKey && (!target || b.created_at <= target.created_at));
+    const coverEndByBatch = new Map(relevant.map(b => [b.id, batchCoverEnd(b.created_at)]));
+    const orderByBatch = new Map(relevant.map((b, i) => [b.id, i]));
+
+    // ציר זמן לכל נציג: [{ end: היום האחרון שהדיווח כיסה, dept }] לפי סדר הדיווחים
+    const timeline = new Map();
+    if (relevant.length) {
+      const histRows = await fetchAllRows(sb.from('reflection_employees').select('batch_id, emp_id, department').in('batch_id', relevant.map(b => b.id)));
+      histRows.sort((a, b) => orderByBatch.get(a.batch_id) - orderByBatch.get(b.batch_id));
+      for (const r of histRows) {
+        const key = String(r.emp_id);
+        if (!timeline.has(key)) timeline.set(key, []);
+        timeline.get(key).push({ end: coverEndByBatch.get(r.batch_id), dept: r.department });
+      }
+    }
+
+    const { data: emps, error: eErr } = await sb.from('reflection_employees').select('id, emp_id, full_name, department').eq('batch_id', batchId);
+    if (eErr) throw eErr;
+    const result = new Map();
+    const add = (dept, emp, hours) => {
+      if (!result.has(dept)) result.set(dept, new Map());
+      const m = result.get(dept);
+      const key = String(emp.emp_id);
+      if (!m.has(key)) m.set(key, { name: (emp.full_name || '').trim(), hours: 0 });
+      m.get(key).hours += hours;
+    };
+    for (const e of (emps || [])) add(e.department, e, 0); // נציג בלי ימים עדיין נספר במחלקה הנוכחית
+    if (emps && emps.length) {
+      const empById = new Map(emps.map(e => [e.id, e]));
+      const days = await fetchAllRows(sb.from('reflection_days').select('employee_id, work_date, hours').in('employee_id', emps.map(e => e.id)));
+      for (const d of days) {
+        const e = empById.get(d.employee_id);
+        if (!e) continue;
+        const hit = (timeline.get(String(e.emp_id)) || []).find(t => t.end >= d.work_date);
+        add(hit ? hit.dept : e.department, e, Number(d.hours) || 0);
+      }
+    }
+    // ניקוי: נציג שכל ימיו שויכו למחלקה אחרת לא נשאר עם 0 שעות במחלקה הנוכחית
+    for (const [dept, m] of result) {
+      for (const [key, v] of m) {
+        if (v.hours === 0 && [...result.entries()].some(([d2, m2]) => d2 !== dept && m2.has(key) && m2.get(key).hours > 0)) m.delete(key);
+      }
+    }
+    return result;
+  })();
+  tekinaDeptHoursCache.set(batchId, { at: Date.now(), promise });
+  promise.catch(() => tekinaDeptHoursCache.delete(batchId));
+  return promise;
 }
 
 async function computeTekinaForDept(setting) {
@@ -5547,23 +5614,17 @@ async function computeTekinaForDept(setting) {
   const allEmpIds = (allEmps || []).map(e => e.id);
   if (!allEmpIds.length) return { batchLabel: batches[0].label, empty: true };
 
-  const { data: deptEmps, error: deptEmpErr } = await sb.from('reflection_employees')
-    .select('id, full_name').eq('batch_id', batchId).eq('department', setting.dept_filter);
-  if (deptEmpErr) throw deptEmpErr;
-
   const excludeNames = new Set((setting.exclude_names || []).map(n => n.trim()));
-  const includedEmps = (deptEmps || []).filter(e => !excludeNames.has((e.full_name || '').trim()));
-  const includedIds = includedEmps.map(e => e.id);
+  const deptHours = await computeTekinaDeptHours(batchId, monthKey);
+  const deptEmps = [...(deptHours.get(setting.dept_filter) || new Map()).values()];
+  const includedEmps = deptEmps.filter(e => !excludeNames.has(e.name));
+  const includedIds = includedEmps; // רק לספירה
 
   const rangeRows = await fetchAllRows(sb.from('reflection_days').select('work_date').in('employee_id', allEmpIds));
   const dates = rangeRows.map(r => r.work_date).sort();
   const rangeStart = dates[0], rangeEnd = dates[dates.length - 1];
 
-  let totalHours = 0;
-  if (includedIds.length) {
-    const dayRows = await fetchAllRows(sb.from('reflection_days').select('hours').in('employee_id', includedIds));
-    totalHours = dayRows.reduce((sum, d) => sum + (Number(d.hours) || 0), 0);
-  }
+  const totalHours = includedEmps.reduce((sum, e) => sum + e.hours, 0);
 
   let holidayDates = new Set();
   if (!setting.include_holidays_in_workdays && rangeStart && rangeEnd) {
@@ -5845,20 +5906,12 @@ function activeTekinaExcludeNames(item, monthKey) {
 }
 
 async function computeTekinaReportItem(item, batchId, monthKey) {
-  const { data: deptEmps, error } = await sb.from('reflection_employees')
-    .select('id, full_name').eq('batch_id', batchId).eq('department', item.dept_filter);
-  if (error) throw error;
-
   const excludeNames = activeTekinaExcludeNames(item, monthKey);
-  const includedEmps = (deptEmps || []).filter(e => !excludeNames.has((e.full_name || '').trim()));
-  const includedIds = includedEmps.map(e => e.id);
-
+  const deptHours = await computeTekinaDeptHours(batchId, monthKey);
   let totalHours = 0;
-  if (includedIds.length) {
-    const dayRows = await fetchAllRows(sb.from('reflection_days').select('hours').in('employee_id', includedIds));
-    totalHours = dayRows.reduce((sum, d) => sum + (Number(d.hours) || 0), 0);
+  for (const e of (deptHours.get(item.dept_filter) || new Map()).values()) {
+    if (!excludeNames.has(e.name)) totalHours += e.hours;
   }
-
   return { totalHours, excludedNames: [...excludeNames] };
 }
 
