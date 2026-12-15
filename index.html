@@ -1281,6 +1281,14 @@
       </div>
       <div class="divider-v"></div>
       <div class="toolbar-group">
+        <span class="toolbar-label">טווח תאריכים (ריק = הכל)</span>
+        <input type="date" id="reflectionDateFrom" title="מתאריך" />
+        <span class="muted">עד</span>
+        <input type="date" id="reflectionDateTo" title="עד תאריך" />
+        <button id="reflectionDateClearBtn" title="הצג את כל הימים">נקה</button>
+      </div>
+      <div class="divider-v"></div>
+      <div class="toolbar-group">
         <span class="toolbar-label">בחירה</span>
         <button id="reflectionSelectAllBtn">בחר הכל</button>
         <button id="reflectionClearAllBtn">נקה בחירה</button>
@@ -4632,6 +4640,32 @@ function populateReflectionDeptFilter() {
   if (depts.includes(prevVal)) sel.value = prevVal;
 }
 
+// בורר "מתאריך - עד תאריך": משנה רק את התצוגה (טבלה, פירוט, ייצוא) - לא את
+// מה שנשמר או נשלח לנציגים. ריק = כל הימים בדיווח.
+function reflectionDateRange() {
+  const from = document.getElementById('reflectionDateFrom').value || null;
+  const to = document.getElementById('reflectionDateTo').value || null;
+  return { from, to, active: !!(from || to) };
+}
+function reflectionView(e) {
+  const { from, to, active } = reflectionDateRange();
+  if (!active) return e;
+  const days = (e.days || []).filter(d => (!from || d.date >= from) && (!to || d.date <= to));
+  return {
+    ...e,
+    days,
+    workedDays: days.filter(d => d.kind === 'worked').length,
+    leaveDays: days.filter(d => d.kind === 'leave').length,
+    totalHours: days.reduce((sum, d) => d.kind === 'worked' ? sum + (Number(d.S) || 0) : sum, 0),
+  };
+}
+function reflectionRangeText() {
+  const { from, to, active } = reflectionDateRange();
+  if (!active) return '';
+  const f = iso => iso.split('-').reverse().slice(0, 2).join('.');
+  return from && to ? `${f(from)}–${f(to)}` : from ? `מ-${f(from)}` : `עד ${f(to)}`;
+}
+
 function currentReflectionFilterList() {
   const deptFilter = document.getElementById('reflectionDeptFilter').value;
   return reflectionEmployees.filter(e => deptFilter === 'all' || e.dept === deptFilter);
@@ -4659,7 +4693,8 @@ function renderReflectionTable() {
   tbody.innerHTML = '';
   let noPhone = 0;
   const list = currentReflectionFilterList();
-  list.forEach(e => {
+  list.forEach(raw => {
+    const e = reflectionView(raw);
     const phone = reflectionPhoneByEmpId[e.empId] || '';
     if (!phone) noPhone++;
     const alreadySent = !!e.sentAt;
@@ -4735,8 +4770,9 @@ document.getElementById('reflectionTbody').addEventListener('change', async (e) 
 
 function showReflectionDetail(empId) {
   try {
-    const e = reflectionEmployees.find(x => x.empId === empId);
-    if (!e) { alert('לא נמצא נציג לתצוגה. נסה לרענן ולבחור את הדיווח מחדש.'); return; }
+    const raw = reflectionEmployees.find(x => x.empId === empId);
+    if (!raw) { alert('לא נמצא נציג לתצוגה. נסה לרענן ולבחור את הדיווח מחדש.'); return; }
+    const e = reflectionView(raw);
     document.getElementById('reflectionDetailName').textContent = e.fullName || '(ללא שם)';
     document.getElementById('reflectionDetailDept').textContent = e.dept;
     document.getElementById('reflectionDetailTbody').innerHTML = (e.days || []).map(d => {
@@ -4760,7 +4796,7 @@ function showReflectionDetail(empId) {
         </tr>
       `;
     }).join('');
-    document.getElementById('reflectionDetailTfoot').innerHTML = `<tr><td colspan="8">סה״כ נוכח לשכר החודש</td><td class="num">${fmt(e.totalHours, 2)}</td></tr>`;
+    document.getElementById('reflectionDetailTfoot').innerHTML = `<tr><td colspan="8">${reflectionRangeText() ? `סה״כ נוכח לשכר (${reflectionRangeText()})` : 'סה״כ נוכח לשכר החודש'}</td><td class="num">${fmt(e.totalHours, 2)}</td></tr>`;
     document.getElementById('reflectionDetailOverlay').style.display = 'flex';
   } catch (err) {
     console.error('showReflectionDetail failed:', err);
@@ -5013,6 +5049,13 @@ document.getElementById('reflectionInput').addEventListener('change', async (e) 
 });
 
 document.getElementById('reflectionDeptFilter').addEventListener('change', renderReflectionTable);
+document.getElementById('reflectionDateFrom').addEventListener('change', renderReflectionTable);
+document.getElementById('reflectionDateTo').addEventListener('change', renderReflectionTable);
+document.getElementById('reflectionDateClearBtn').addEventListener('click', () => {
+  document.getElementById('reflectionDateFrom').value = '';
+  document.getElementById('reflectionDateTo').value = '';
+  renderReflectionTable();
+});
 
 // SheetJS הרגיל (בראש הדף) לא כותב עיצוב לקובץ - טוענים את xlsx-js-style
 // (fork תואם שכן כותב צבעים/גבולות/גופנים) רק בזמן ייצוא, ומחזירים את
@@ -5050,12 +5093,12 @@ document.getElementById('reflectionExportBtn').addEventListener('click', async (
   const deptFilter = document.getElementById('reflectionDeptFilter').value;
   const batchSel = document.getElementById('reflectionBatchSelect');
   const batchLabel = batchSel.selectedOptions[0] ? batchSel.selectedOptions[0].textContent : '';
-  const deptText = deptFilter === 'all' ? 'כל המחלקות' : deptFilter;
+  const deptText = (deptFilter === 'all' ? 'כל המחלקות' : deptFilter) + (reflectionRangeText() ? ` - ${reflectionRangeText()}` : '');
   const round2 = n => Math.round((Number(n) || 0) * 100) / 100;
   const statusText = e => e.approvedAt ? 'אושר' : e.disputedAt ? `דווחה טעות: ${e.disputeNote || ''}` : e.sentAt ? 'ממתין לאישור' : 'לא נשלח';
 
   const headers = ['שם', 'ת"ז', 'מחלקה', 'טלפון', 'ימי עבודה', 'סה"כ שעות', 'ימי היעדרות', 'מעבר שעות', 'תאריך שליחה', 'סטטוס'];
-  const sorted = [...list].sort((a, b) => (a.dept || '').localeCompare(b.dept || '', 'he') || (a.fullName || '').localeCompare(b.fullName || '', 'he'));
+  const sorted = list.map(reflectionView).sort((a, b) => (a.dept || '').localeCompare(b.dept || '', 'he') || (a.fullName || '').localeCompare(b.fullName || '', 'he'));
   const body = sorted.map(e => [
     e.fullName || '',
     e.empId,
