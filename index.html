@@ -6428,8 +6428,8 @@ async function renderTekinaAllMonths() {
     const { data: items, error } = await sb.from('tekina_report_items').select('*').order('sort_order');
     if (error) throw error;
     const months = [...tekinaReportMonths.keys()].sort();
-    const byMonth = new Map();
-    for (const m of months) byMonth.set(m, await computeTekinaMonthSummary(m, items));
+    const summaries = await Promise.all(months.map(m => computeTekinaMonthSummary(m, items)));
+    const byMonth = new Map(months.map((m, i) => [m, summaries[i]]));
     tekinaAllMonthsData = { months, items, byMonth };
     const filter = document.getElementById('tekinaAllMonthsFilter');
     const prev = filter.value;
