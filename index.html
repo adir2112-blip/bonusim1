@@ -4681,7 +4681,8 @@ function populateReflectionDeptFilter() {
   const sel = document.getElementById('reflectionDeptFilter');
   const prevVal = sel.value;
   const depts = [...new Set(reflectionEmployees.map(e => e.dept))].sort();
-  sel.innerHTML = '<option value="all">הכל</option>' + depts.map(d => `<option value="${d}">${d}</option>`).join('');
+  sel.innerHTML = '<option value="all">הכל</option>';
+  depts.forEach(d => sel.add(new Option(d, d))); // לא דרך HTML - שם מחלקה עם " (משה"ב) שבר את הערך
   if (depts.includes(prevVal)) sel.value = prevVal;
 }
 
