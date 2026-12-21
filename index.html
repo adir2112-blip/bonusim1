@@ -1345,6 +1345,7 @@
             </tr>
           </thead>
           <tbody id="reflectionTbody"></tbody>
+          <tfoot id="reflectionTfoot"></tfoot>
         </table>
       </div>
     </div>
@@ -4761,9 +4762,75 @@ function renderReflectionTable() {
     `;
     tbody.appendChild(tr);
   });
+  renderReflectionSummaryRow(list);
   document.getElementById('reflectionNoPhoneCount').textContent = noPhone;
   document.getElementById('reflectionSelectedCount').textContent = reflectionSelectedIds.size;
   renderReflectionSummaryBar(list);
+}
+
+// שורת סיכום בתחתית הטבלה: לפי סינון המחלקה והתאריכים, בניכוי העובדים
+// שמסוננים לאותה פעילות בדוח תקינה אדיר (רק כאן - הנציגים עצמם נשארים
+// בטבלה). תקנים ביום = שעות ÷ 9 ÷ ימי עבודה (א'-ה', בלי חגים) - כמו בתקינה.
+let reflectionTekinaItems = null;
+let reflectionHolidaySet = null;
+let currentReflectionBatchMonth = null;
+let reflectionSummaryLoading = false;
+async function ensureReflectionSummaryData() {
+  if ((reflectionTekinaItems && reflectionHolidaySet) || reflectionSummaryLoading) return;
+  reflectionSummaryLoading = true;
+  try {
+    const [{ data: items }, { data: hol }] = await Promise.all([
+      sb.from('tekina_report_items').select('department, dept_label, dept_filter, exclude_names'),
+      sb.from('pipeline_holidays').select('date'),
+    ]);
+    reflectionTekinaItems = items || [];
+    reflectionHolidaySet = new Set((hol || []).map(h => h.date));
+    renderReflectionTable();
+  } catch (err) {
+    console.error(err);
+  } finally {
+    reflectionSummaryLoading = false;
+  }
+}
+function renderReflectionSummaryRow(list) {
+  const tfoot = document.getElementById('reflectionTfoot');
+  if (!list.length) { tfoot.innerHTML = ''; return; }
+  if (!reflectionTekinaItems || !reflectionHolidaySet) { tfoot.innerHTML = ''; ensureReflectionSummaryData(); return; }
+  const deptFilter = document.getElementById('reflectionDeptFilter').value;
+  const item = deptFilter === 'all' ? null : reflectionTekinaItems.find(i => i.dept_filter === deptFilter);
+  const monthKey = currentReflectionBatchMonth || new Date().toISOString().slice(0, 7);
+  const excluded = item ? activeTekinaExcludeNames(item, monthKey) : new Set();
+  const isExcluded = e => excluded.has((e.fullName || '').trim());
+  const views = list.filter(e => !isExcluded(e)).map(reflectionView);
+  const excludedHere = list.filter(isExcluded).map(e => (e.fullName || '').trim());
+
+  // ימי עבודה: טווח הנתונים בדיווח (כל הנציגים), חתוך לפי בורר התאריכים
+  const allDates = reflectionEmployees.flatMap(e => (e.days || []).map(d => d.date)).filter(Boolean).sort();
+  const { from, to } = reflectionDateRange();
+  let start = allDates[0], end = allDates[allDates.length - 1];
+  if (from && (!start || from > start)) start = from;
+  if (to && (!end || to < end)) end = to;
+  const workDays = (start && end && start <= end) ? businessDaysBetween(start, end, reflectionHolidaySet) : 0;
+
+  const hours = views.reduce((s, e) => s + (Number(e.totalHours) || 0), 0);
+  const worked = views.reduce((s, e) => s + (e.workedDays || 0), 0);
+  const leave = views.reduce((s, e) => s + (e.leaveDays || 0), 0);
+  const transfer = views.reduce((s, e) => s + (Number(e.transferHours) || 0), 0);
+  const tekanim = workDays > 0 ? hours / 9 / workDays : null;
+  const td = 'style="font-weight:800; background:var(--accent-movement-bg); border-top:2px solid #1E8449;"';
+  tfoot.innerHTML = `<tr>
+    <td ${td}></td>
+    <td ${td}>סה"כ · ${views.length} נציגים</td>
+    <td ${td} colspan="3"><span class="hint" style="font-weight:400;">${excludedHere.length ? 'ללא: ' + excludedHere.join(', ') : (item ? 'כולם נכללים' : '')}</span></td>
+    <td ${td} class="num">${worked}</td>
+    <td ${td} class="num">${fmt(hours, 2)}</td>
+    <td ${td} class="num">${leave}</td>
+    <td ${td} class="num">${transfer ? fmt(transfer, 2) : '—'}</td>
+    <td ${td} colspan="4">
+      <span style="font-size:15px; color:#1E8449;">תקנים ביום: ${tekanim === null ? '—' : tekanim.toFixed(1)}</span>
+      <span class="hint" style="font-weight:400;"> (${fmt(hours, 2)} שעות ÷ 9 ÷ ${workDays} ימי עבודה${reflectionRangeText() ? ' · ' + reflectionRangeText() : ''})</span>
+    </td>
+  </tr>`;
 }
 
 function renderReflectionSummaryBar(list) {
@@ -4938,6 +5005,7 @@ async function loadReflectionBatchFromDb(batchId) {
   try {
     const { data: batchRow } = await sb.from('reflection_batches').select('created_at, label').eq('id', batchId).single();
     const month = batchRow ? batchMonthKey(batchRow.created_at, batchRow.label) : null;
+    currentReflectionBatchMonth = month;
     if (month) {
       const [{ data: transferRows }, { data: reportItems }] = await Promise.all([
         sb.from('employee_hours_transfers').select('emp_id, hours, to_department').eq('month', month),
