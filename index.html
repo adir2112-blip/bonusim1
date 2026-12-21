@@ -6154,9 +6154,23 @@ async function loadTekinaReportItems() {
     }
 
     tekinaReportMonths = new Map();
+    const candidatesByMonth = new Map();
     for (const b of batches) {
       const monthKey = batchMonthKey(b.created_at, b.label);
-      tekinaReportMonths.set(monthKey, { batchId: b.id, batchLabel: b.label, createdAt: b.created_at }); // later batches overwrite - we want the latest per month
+      if (!candidatesByMonth.has(monthKey)) candidatesByMonth.set(monthKey, []);
+      candidatesByMonth.get(monthKey).push(b);
+    }
+    // הדיווח האחרון של החודש - אבל רק אם יש בו באמת ימים מאותו חודש. דיווח
+    // שנמשך ב-1 לחודש ויצא רק עם היום הנוכחי (כמו "דיווח 1.10.2026", שכולו
+    // 1.10) היה נחשב "החודש הקודם" ומציג לו מספרים שגויים.
+    for (const [monthKey, list] of candidatesByMonth) {
+      let chosen = list[list.length - 1];
+      for (let i = list.length - 1; i >= 0; i--) {
+        const { data } = await sb.from('reflection_employees').select('id, reflection_days!inner(work_date)')
+          .eq('batch_id', list[i].id).gte('reflection_days.work_date', monthKey + '-01').lte('reflection_days.work_date', monthKey + '-31').limit(1);
+        if (data && data.length) { chosen = list[i]; break; }
+      }
+      tekinaReportMonths.set(monthKey, { batchId: chosen.id, batchLabel: chosen.label, createdAt: chosen.created_at });
     }
     const monthKeys = [...tekinaReportMonths.keys()].sort((a, b) => b.localeCompare(a));
 
