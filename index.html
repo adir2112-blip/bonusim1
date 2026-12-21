@@ -1483,6 +1483,28 @@
       <label class="hint" for="tekinaReportMonthSelect">חודש</label>
       <select id="tekinaReportMonthSelect" style="width:auto;"></select>
     </div>
+    <div id="tekinaAllMonthsView" style="display:none;">
+      <div style="display:flex; align-items:center; gap:10px; margin-bottom:14px;">
+        <label class="hint" for="tekinaAllMonthsFilter">פעילות</label>
+        <select id="tekinaAllMonthsFilter" style="width:auto;"><option value="all">כל הפעילויות</option></select>
+        <span id="tekinaAllMonthsStatus" class="hint"></span>
+      </div>
+      <div class="table-card" style="max-width:100%; margin-bottom:18px; padding:16px 18px; border-top:3px solid #1E8449;">
+        <div style="font-size:18px; font-weight:800; margin-bottom:10px;">📈 מגמת תקנים לפי חודש</div>
+        <div style="position:relative; height:340px;"><canvas id="tekinaAllMonthsChart"></canvas></div>
+        <div class="hint" style="margin-top:8px;">קו מלא = צפי (תקנים בפועל) · קו מקווקו = קו מגמה</div>
+      </div>
+      <div class="table-card" style="max-width:100%;">
+        <div class="table-scroll">
+          <table style="width:100%;">
+            <thead id="tekinaAllMonthsThead"></thead>
+            <tbody id="tekinaAllMonthsTbody"></tbody>
+          </table>
+        </div>
+        <div class="hint" style="margin-top:8px;">בכל תא: צפי (תקנים בפועל) / יעד · ירוק = עמד ביעד, אדום = מתחת ליעד</div>
+      </div>
+    </div>
+    <div id="tekinaReportMonthWrap">
     <div id="tekinaForecastCard" class="table-card" style="max-width:560px; margin-bottom:18px; padding:16px 18px; border-top:3px solid #1E8449; display:none;">
       <div style="display:flex; align-items:center; justify-content:space-between; gap:10px; margin-bottom:10px;">
         <div style="font-size:18px; font-weight:800;">📊 תקנים · צפי לסוף חודש</div>
@@ -1490,7 +1512,7 @@
       </div>
       <table style="width:100%;">
         <thead>
-          <tr><th style="text-align:right;">פעילות</th><th>שעות</th><th>צפי</th><th>יעד</th></tr>
+          <tr><th style="text-align:right;">פעילות</th><th>שעות</th><th>צפי</th><th>יעד</th><th>גרף חודשי</th></tr>
         </thead>
         <tbody id="tekinaForecastTbody"></tbody>
       </table>
@@ -1531,6 +1553,7 @@
         </table>
       </div>
     </div>
+    </div><!-- /tekinaReportMonthWrap -->
   </div><!-- /tekinaReportView -->
 
   <div id="tekinaByMonthView" style="display:none;">
@@ -1553,6 +1576,27 @@
 
   <!-- מחוץ בכוונה לכל טאב ספציפי (calculatorView/reflectionView וכו') - אחרת display:none
        של הטאב הלא-פעיל "מסתיר" גם את המודאל הזה איתו, גם אם display שלו עצמו flex. -->
+  <div id="tekinaChartOverlay" class="summary-overlay" style="display:none;">
+    <div class="summary-modal" style="max-width:900px;">
+      <div class="summary-modal-header theme-movement">
+        <div class="summary-modal-heading">
+          <span class="summary-modal-icon">📈</span>
+          <div>
+            <p class="summary-modal-title" id="tekinaChartTitle"></p>
+            <p class="summary-modal-subtitle" id="tekinaChartSubtitle"></p>
+          </div>
+        </div>
+        <div class="summary-modal-actions">
+          <button class="summary-modal-close" id="closeTekinaChartBtn" aria-label="סגור">✕</button>
+        </div>
+      </div>
+      <div class="summary-modal-body">
+        <div style="position:relative; height:380px;"><canvas id="tekinaDailyChart"></canvas></div>
+        <div class="hint" id="tekinaChartNote" style="margin-top:8px;"></div>
+      </div>
+    </div>
+  </div>
+
   <div id="reflectionDetailOverlay" class="summary-overlay" style="display:none;">
     <div class="summary-modal">
       <div class="summary-modal-header theme-movement">
@@ -5629,12 +5673,14 @@ function computeTekinaDeptHours(batchId, monthKey) {
     const { data: emps, error: eErr } = await sb.from('reflection_employees').select('id, emp_id, full_name, department').eq('batch_id', batchId);
     if (eErr) throw eErr;
     const result = new Map();
-    const add = (dept, emp, hours) => {
+    const add = (dept, emp, hours, date) => {
       if (!result.has(dept)) result.set(dept, new Map());
       const m = result.get(dept);
       const key = String(emp.emp_id);
-      if (!m.has(key)) m.set(key, { name: (emp.full_name || '').trim(), hours: 0 });
-      m.get(key).hours += hours;
+      if (!m.has(key)) m.set(key, { name: (emp.full_name || '').trim(), hours: 0, byDate: {} });
+      const v = m.get(key);
+      v.hours += hours;
+      if (date && hours) v.byDate[date] = (v.byDate[date] || 0) + hours; // לגרף החודשי
     };
     // נציג שעזב באמצע החודש נעלם מהדיווחים של סינריון (הם מציגים רק עובדים
     // פעילים) - בלי זה כל השעות שלו בחודש נעלמות. לוקחים אותו מהדיווח האחרון
@@ -5665,7 +5711,7 @@ function computeTekinaDeptHours(batchId, monthKey) {
         const e = empById.get(d.employee_id);
         if (!e) continue;
         const hit = (timeline.get(String(e.emp_id)) || []).find(t => t.end >= d.work_date);
-        add(hit ? hit.dept : e.department, e, Number(d.hours) || 0);
+        add(hit ? hit.dept : e.department, e, Number(d.hours) || 0, d.work_date);
       }
     }
     // ניקוי: נציג שכל ימיו שויכו למחלקה אחרת לא נשאר עם 0 שעות במחלקה הנוכחית
@@ -5989,10 +6035,13 @@ async function computeTekinaReportItem(item, batchId, monthKey) {
   const excludeNames = activeTekinaExcludeNames(item, monthKey);
   const deptHours = await computeTekinaDeptHours(batchId, monthKey);
   let totalHours = 0;
+  const byDate = {};
   for (const e of (deptHours.get(item.dept_filter) || new Map()).values()) {
-    if (!excludeNames.has(e.name)) totalHours += e.hours;
+    if (excludeNames.has(e.name)) continue;
+    totalHours += e.hours;
+    for (const [d, h] of Object.entries(e.byDate || {})) byDate[d] = (byDate[d] || 0) + h;
   }
-  return { totalHours, excludedNames: [...excludeNames] };
+  return { totalHours, byDate, excludedNames: [...excludeNames] };
 }
 
 // ימי עבודה בפועל (בניכוי חגים) לטווח התאריכים של הדיווח כולו - אותו טווח
@@ -6070,6 +6119,7 @@ function renderTekinaForecast() {
       <td style="text-align:center;">${Math.round(hours).toLocaleString('he-IL')}</td>
       <td style="text-align:center; font-weight:800; color:${color};">${forecast === null ? '—' : fmt1(forecast)}</td>
       <td style="text-align:center;">${target === null ? '—' : fmt1(target)}</td>
+      <td style="text-align:center;"><button type="button" class="tekina-chart-btn" data-chart-dept="${tr.dataset.dept}" style="padding:3px 10px;" title="גרף יומי לכל החודש">📈 גרף</button></td>
     </tr>`;
   }).join('');
   card.style.display = '';
@@ -6111,10 +6161,11 @@ async function loadTekinaReportItems() {
     const monthKeys = [...tekinaReportMonths.keys()].sort((a, b) => b.localeCompare(a));
 
     const prevSelected = monthSelect.value;
-    monthSelect.innerHTML = monthKeys.map(k => `<option value="${k}">${tekinaMonthLabel(k)}</option>`).join('');
-    monthSelect.value = monthKeys.includes(prevSelected) ? prevSelected : monthKeys[0];
+    monthSelect.innerHTML = monthKeys.map(k => `<option value="${k}">${tekinaMonthLabel(k)}</option>`).join('')
+      + '<option value="all">📈 כל החודשים</option>';
+    monthSelect.value = (monthKeys.includes(prevSelected) || prevSelected === 'all') ? prevSelected : monthKeys[0];
 
-    await renderTekinaReportForMonth(monthSelect.value);
+    await onTekinaReportMonthChange(monthSelect.value);
   } catch (err) {
     console.error(err);
     tbody.innerHTML = '<tr><td colspan="9" class="muted">שגיאה בטעינה.</td></tr>';
@@ -6122,8 +6173,206 @@ async function loadTekinaReportItems() {
 }
 
 document.getElementById('tekinaReportMonthSelect').addEventListener('change', (e) => {
-  renderTekinaReportForMonth(e.target.value);
+  onTekinaReportMonthChange(e.target.value);
 });
+
+async function onTekinaReportMonthChange(value) {
+  const all = value === 'all';
+  document.getElementById('tekinaAllMonthsView').style.display = all ? '' : 'none';
+  document.getElementById('tekinaReportMonthWrap').style.display = all ? 'none' : '';
+  if (all) await renderTekinaAllMonths();
+  else await renderTekinaReportForMonth(value);
+}
+
+// ===== גרפים =====
+let tekinaMonthSeries = new Map(); // department -> { monthKey, byDate, rawHours, displayedHours }
+let tekinaDailyChartInstance = null;
+let tekinaAllMonthsChartInstance = null;
+const TEKINA_COLORS = ['#1E8449', '#2E86C1', '#C0392B', '#8E44AD', '#D68910', '#17A589', '#5D6D7E'];
+
+// קו מגמה ליניארי (ריבועים פחותים) על הערכים - null נשאר null בקצוות
+function tekinaTrendLine(values) {
+  const pts = values.map((y, x) => ({ x, y })).filter(p => p.y !== null && p.y !== undefined && !isNaN(p.y));
+  if (pts.length < 2) return values.map(() => null);
+  const n = pts.length;
+  const sx = pts.reduce((a, p) => a + p.x, 0), sy = pts.reduce((a, p) => a + p.y, 0);
+  const sxx = pts.reduce((a, p) => a + p.x * p.x, 0), sxy = pts.reduce((a, p) => a + p.x * p.y, 0);
+  const den = n * sxx - sx * sx;
+  const slope = den ? (n * sxy - sx * sy) / den : 0;
+  const icept = (sy - slope * sx) / n;
+  return values.map((_, x) => Math.round((icept + slope * x) * 100) / 100);
+}
+const tekinaRound2 = n => Math.round(n * 100) / 100;
+
+document.getElementById('tekinaForecastTbody').addEventListener('click', (e) => {
+  const btn = e.target.closest('[data-chart-dept]');
+  if (btn) openTekinaDailyChart(btn.dataset.chartDept);
+});
+document.getElementById('closeTekinaChartBtn').addEventListener('click', () => {
+  document.getElementById('tekinaChartOverlay').style.display = 'none';
+});
+
+// גרף יומי: לכל יום עבודה בחודש - שעות אותו יום ÷ 9 = כמה תקנים עבדו בו.
+// מעבר השעות החודשי מתחלק יחסית על הימים (כדי שממוצע הגרף = הצפי בכרטיס).
+async function openTekinaDailyChart(department) {
+  const series = tekinaMonthSeries.get(department);
+  const tr = document.querySelector(`#tekinaReportTbody tr[data-dept="${department}"]`);
+  if (!series || !tr) return;
+  const { monthKey, byDate, rawHours, displayedHours } = series;
+  const factor = rawHours > 0 ? displayedHours / rawHours : 1;
+  const dates = Object.keys(byDate).filter(d => d.startsWith(monthKey)).sort();
+  const lastDate = dates.length ? dates[dates.length - 1] : null;
+  const { data: hRows } = await sb.from('pipeline_holidays').select('date').gte('date', monthKey + '-01').lte('date', monthKey + '-31');
+  const holidays = new Set((hRows || []).map(h => h.date));
+  const days = [];
+  let offHours = 0;
+  if (lastDate) {
+    for (let d = monthKey + '-01'; d <= lastDate; d = addOneDay(d)) {
+      const wd = new Date(d + 'T00:00:00').getDay();
+      if (wd === 5 || wd === 6 || holidays.has(d)) { offHours += byDate[d] || 0; continue; }
+      days.push(d);
+    }
+  }
+  const values = days.map(d => tekinaRound2((byDate[d] || 0) * factor / 9));
+  const trend = tekinaTrendLine(values);
+  const dailyRaw = tr.querySelector('.tekina-daily-input').value;
+  const target = dailyRaw === '' ? null : tekinaRound2(Number(dailyRaw) / 9);
+  const workDays = Number(tr.querySelector('.tekina-workdays-input').value) || 0;
+  const forecast = workDays > 0 ? displayedHours / 9 / workDays : null;
+
+  document.getElementById('tekinaChartTitle').textContent = `${tr.dataset.label} · ${tekinaMonthLabel(monthKey)}`;
+  document.getElementById('tekinaChartSubtitle').textContent =
+    `צפי ${forecast === null ? '—' : forecast.toFixed(1)} תקנים · יעד ${target === null ? '—' : target.toFixed(1)} · ${days.length} ימי עבודה`;
+  document.getElementById('tekinaChartNote').textContent =
+    'כל עמודה = שעות נוכח לשכר באותו יום ÷ 9 (כולל חלק יחסי ממעבר השעות של החודש). ימי שישי, שבת וחג לא מוצגים כיום נפרד'
+    + (offHours > 0 ? ` (${fmtTekina(offHours)} שעות בימים האלה נכללות בצפי).` : '.');
+  document.getElementById('tekinaChartOverlay').style.display = 'flex';
+
+  if (tekinaDailyChartInstance) tekinaDailyChartInstance.destroy();
+  const datasets = [
+    { type: 'bar', label: 'תקנים ביום', data: values, backgroundColor: values.map(v => target !== null && v >= target ? 'rgba(30,132,73,0.75)' : 'rgba(46,134,193,0.75)'), order: 3 },
+    { type: 'line', label: 'קו מגמה', data: trend, borderColor: '#D68910', borderWidth: 2, borderDash: [6, 4], pointRadius: 0, fill: false, order: 1 },
+  ];
+  if (target !== null) datasets.push({ type: 'line', label: 'יעד', data: days.map(() => target), borderColor: '#C0392B', borderWidth: 1.5, pointRadius: 0, fill: false, order: 2 });
+  tekinaDailyChartInstance = new Chart(document.getElementById('tekinaDailyChart'), {
+    data: { labels: days.map(d => d.slice(8, 10) + '/' + d.slice(5, 7)), datasets },
+    options: {
+      responsive: true, maintainAspectRatio: false,
+      plugins: { legend: { position: 'bottom', rtl: true }, tooltip: { rtl: true, callbacks: { label: c => `${c.dataset.label}: ${c.parsed.y === null ? '—' : c.parsed.y.toFixed(1)}` } } },
+      scales: { y: { beginAtZero: true, title: { display: true, text: 'תקנים' } } },
+    },
+  });
+}
+
+// סיכום של חודש אחד לכל הפעילויות - אותו חישוב כמו בטבלה (שעות לאחר מעבר,
+// ימי עבודה אפקטיביים, תקינה יומית שממשיכה מהחודש הקודם).
+async function computeTekinaMonthSummary(monthKey, items) {
+  const entry = tekinaReportMonths.get(monthKey);
+  if (!entry) return null;
+  const [{ data: dailyRows }, { data: transferRows }, { workDays: defaultWorkDays, rangeEnd }, { data: prevDailyRows }] = await Promise.all([
+    sb.from('tekina_report_daily').select('department, value, workdays, workdays_baseline_date').eq('month', monthKey),
+    sb.from('tekina_report_transfers').select('from_department, to_department, amount').eq('month', monthKey),
+    computeBatchWorkDays(entry.batchId),
+    sb.from('tekina_report_daily').select('department, month, value').lt('month', monthKey).not('value', 'is', null).order('month', { ascending: false }),
+  ]);
+  const dailyByDept = new Map((dailyRows || []).map(r => [r.department, r]));
+  const prevDaily = new Map();
+  for (const r of (prevDailyRows || [])) if (!prevDaily.has(r.department)) prevDaily.set(r.department, r.value);
+  const adj = new Map();
+  for (const t of (transferRows || [])) {
+    adj.set(t.to_department, (adj.get(t.to_department) || 0) + Number(t.amount));
+    adj.set(t.from_department, (adj.get(t.from_department) || 0) - Number(t.amount));
+  }
+  const out = new Map();
+  for (const item of items) {
+    const computed = await computeTekinaReportItem(item, entry.batchId, monthKey);
+    const hours = computed.totalHours + (adj.get(item.department) || 0);
+    const saved = dailyByDept.get(item.department);
+    const dailyVal = saved && saved.value !== null && saved.value !== undefined ? saved.value
+      : (prevDaily.has(item.department) ? prevDaily.get(item.department) : null);
+    const workDays = await computeEffectiveWorkDays(defaultWorkDays, rangeEnd, saved);
+    out.set(item.department, {
+      hours, workDays,
+      forecast: workDays > 0 ? tekinaRound2(hours / 9 / workDays) : null,
+      target: dailyVal === null || dailyVal === '' ? null : tekinaRound2(Number(dailyVal) / 9),
+    });
+  }
+  return out;
+}
+
+let tekinaAllMonthsData = null; // { months, items, byMonth: Map(month -> Map(dept -> summary)) }
+async function renderTekinaAllMonths() {
+  const status = document.getElementById('tekinaAllMonthsStatus');
+  status.textContent = 'טוען את כל החודשים…';
+  try {
+    const { data: items, error } = await sb.from('tekina_report_items').select('*').order('sort_order');
+    if (error) throw error;
+    const months = [...tekinaReportMonths.keys()].sort();
+    const byMonth = new Map();
+    for (const m of months) byMonth.set(m, await computeTekinaMonthSummary(m, items));
+    tekinaAllMonthsData = { months, items, byMonth };
+    const filter = document.getElementById('tekinaAllMonthsFilter');
+    const prev = filter.value;
+    filter.innerHTML = '<option value="all">כל הפעילויות</option>' + items.map(i => `<option value="${i.department}">${i.dept_label}</option>`).join('');
+    filter.value = items.some(i => i.department === prev) ? prev : 'all';
+    status.textContent = '';
+    drawTekinaAllMonths();
+  } catch (err) {
+    console.error(err);
+    status.textContent = 'שגיאה בטעינה.';
+  }
+}
+document.getElementById('tekinaAllMonthsFilter').addEventListener('change', drawTekinaAllMonths);
+
+function drawTekinaAllMonths() {
+  if (!tekinaAllMonthsData) return;
+  const { months, items, byMonth } = tekinaAllMonthsData;
+  const filter = document.getElementById('tekinaAllMonthsFilter').value;
+  const shown = items.filter(i => filter === 'all' || i.department === filter);
+  const labels = months.map(tekinaMonthLabel);
+  const datasets = [];
+  shown.forEach(item => {
+    const color = TEKINA_COLORS[items.indexOf(item) % TEKINA_COLORS.length];
+    const vals = months.map(m => { const s = byMonth.get(m)?.get(item.department); return s ? s.forecast : null; });
+    datasets.push({ label: item.dept_label, data: vals, borderColor: color, backgroundColor: color, borderWidth: 2.5, pointRadius: 4, tension: 0.2, spanGaps: true });
+    datasets.push({ label: `${item.dept_label} · מגמה`, data: tekinaTrendLine(vals), borderColor: color, borderWidth: 1.5, borderDash: [6, 4], pointRadius: 0, fill: false });
+    if (shown.length === 1) {
+      const tg = months.map(m => { const s = byMonth.get(m)?.get(item.department); return s ? s.target : null; });
+      datasets.push({ label: 'יעד', data: tg, borderColor: '#C0392B', borderWidth: 1.5, pointRadius: 0, stepped: 'middle', fill: false, spanGaps: true });
+    }
+  });
+  if (tekinaAllMonthsChartInstance) tekinaAllMonthsChartInstance.destroy();
+  tekinaAllMonthsChartInstance = new Chart(document.getElementById('tekinaAllMonthsChart'), {
+    type: 'line',
+    data: { labels, datasets },
+    options: {
+      responsive: true, maintainAspectRatio: false,
+      plugins: {
+        legend: { position: 'bottom', rtl: true, labels: { filter: l => shown.length === 1 || !l.text.includes('מגמה') } },
+        tooltip: { rtl: true, callbacks: { label: c => `${c.dataset.label}: ${c.parsed.y === null ? '—' : c.parsed.y.toFixed(1)}` } },
+      },
+      scales: { y: { beginAtZero: true, title: { display: true, text: 'תקנים (צפי)' } } },
+    },
+  });
+
+  document.getElementById('tekinaAllMonthsThead').innerHTML =
+    `<tr><th style="text-align:right;">פעילות</th>${labels.map(l => `<th>${l}</th>`).join('')}<th>מגמה</th></tr>`;
+  document.getElementById('tekinaAllMonthsTbody').innerHTML = shown.map(item => {
+    const vals = months.map(m => byMonth.get(m)?.get(item.department));
+    const fc = vals.map(s => s ? s.forecast : null);
+    const tl = tekinaTrendLine(fc).filter(v => v !== null);
+    const slope = tl.length >= 2 ? tl[tl.length - 1] - tl[0] : 0;
+    const trendCell = tl.length < 2 ? '—'
+      : slope > 0.05 ? '<span style="color:#1E8449; font-weight:800;">▲ עולה</span>'
+      : slope < -0.05 ? '<span style="color:#C0392B; font-weight:800;">▼ יורדת</span>'
+      : '<span class="muted">▬ יציבה</span>';
+    return `<tr><td style="font-weight:600;">${item.dept_label}</td>${vals.map(s => {
+      if (!s || s.forecast === null) return '<td style="text-align:center;">—</td>';
+      const color = s.target === null ? 'inherit' : (s.forecast >= s.target ? '#1E8449' : '#C0392B');
+      return `<td style="text-align:center;"><b style="color:${color};">${s.forecast.toFixed(1)}</b><span class="muted"> / ${s.target === null ? '—' : s.target.toFixed(1)}</span></td>`;
+    }).join('')}<td style="text-align:center;">${trendCell}</td></tr>`;
+  }).join('');
+}
 
 async function renderTekinaReportForMonth(monthKey) {
   const tbody = document.getElementById('tekinaReportTbody');
@@ -6208,6 +6457,7 @@ async function renderTekinaReportForMonth(monthKey) {
     badge.textContent = `מבוסס על: ${entry.batchLabel} · ${defaultWorkDays} ימי עבודה מחושבים (בניכוי חגים)`;
 
     tbody.innerHTML = '';
+    tekinaMonthSeries = new Map();
     let grandTotal = 0;
     for (const item of items) {
       const computed = await computeTekinaReportItem(item, entry.batchId, monthKey);
@@ -6233,6 +6483,8 @@ async function renderTekinaReportForMonth(monthKey) {
       const tr = document.createElement('tr');
       tr.dataset.label = item.dept_label;
       tr.dataset.hours = displayedHours;
+      tr.dataset.dept = item.department;
+      tekinaMonthSeries.set(item.department, { monthKey, byDate: computed.byDate, rawHours: computed.totalHours, displayedHours });
       tr.innerHTML = `
         <td style="font-weight:600;">${item.dept_label}</td>
         <td>${computed.excludedNames.length ? computed.excludedNames.join(', ') : '<span class="muted">— (כולם נכללים)</span>'}</td>
