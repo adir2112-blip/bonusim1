@@ -1517,7 +1517,7 @@
         </thead>
         <tbody id="tekinaForecastTbody"></tbody>
       </table>
-      <div class="hint" style="margin-top:8px;">צפי = ממוצע יומי ÷ 9 (שעות לאחר מעבר שעות ÷ 9 ÷ ימי עבודה) · יעד = תקינה יומית ÷ 9</div>
+      <div class="hint" style="margin-top:8px;">צפי = שעות לאחר מעבר שעות ÷ שעות לתקן ÷ ימי עבודה · יעד = תקינה יומית ÷ שעות לתקן (9, מאוחדת 7.5 - לפי "שעות לתקן" בטאב תקינה)</div>
     </div>
     <div class="table-card" style="max-width:100%;">
       <div class="table-scroll">
@@ -1559,7 +1559,7 @@
 
   <div id="tekinaByMonthView" style="display:none;">
     <h2 style="margin-top:0;">תקינה לפי חודשים</h2>
-    <p class="hint">לכל פעילות - "תקן יומי ממוצע" (שעות ÷ 9 ÷ ימי עבודה) של כל חודש שיש לו דיווח, מהאחרון לראשון. מצטבר - כל חודש חדש שנסגר מצטרף לרשימה אוטומטית.</p>
+    <p class="hint">לכל פעילות - "תקן יומי ממוצע" (שעות ÷ שעות לתקן ÷ ימי עבודה) של כל חודש שיש לו דיווח, מהאחרון לראשון. מצטבר - כל חודש חדש שנסגר מצטרף לרשימה אוטומטית.</p>
     <div class="table-card" style="max-width:100%;">
       <div class="table-scroll">
         <table id="tekinaByMonthTable" style="width:100%;">
@@ -4811,6 +4811,7 @@ async function ensureReflectionSummaryData() {
     const [{ data: items }, { data: hol }] = await Promise.all([
       sb.from('tekina_report_items').select('department, dept_label, dept_filter, exclude_names'),
       sb.from('pipeline_holidays').select('date'),
+      loadTekinaDivisors(),
     ]);
     reflectionTekinaItems = items || [];
     reflectionHolidaySet = new Set((hol || []).map(h => h.date));
@@ -4845,7 +4846,8 @@ function renderReflectionSummaryRow(list) {
   const worked = views.reduce((s, e) => s + (e.workedDays || 0), 0);
   const leave = views.reduce((s, e) => s + (e.leaveDays || 0), 0);
   const transfer = views.reduce((s, e) => s + (Number(e.transferHours) || 0), 0);
-  const tekanim = workDays > 0 ? hours / 9 / workDays : null;
+  const div = item ? tekinaDivisor(item.dept_filter) : 9;
+  const tekanim = workDays > 0 ? hours / div / workDays : null;
   const td = 'style="font-weight:800; background:var(--accent-movement-bg); border-top:2px solid #1E8449;"';
   tfoot.innerHTML = `<tr>
     <td ${td}></td>
@@ -4857,7 +4859,7 @@ function renderReflectionSummaryRow(list) {
     <td ${td} class="num">${transfer ? fmt(transfer, 2) : '—'}</td>
     <td ${td} colspan="4">
       <span style="font-size:15px; color:#1E8449;">תקנים ביום: ${tekanim === null ? '—' : tekanim.toFixed(1)}</span>
-      <span class="hint" style="font-weight:400;"> (${fmt(hours, 2)} שעות ÷ 9 ÷ ${workDays} ימי עבודה${reflectionRangeText() ? ' · ' + reflectionRangeText() : ''})</span>
+      <span class="hint" style="font-weight:400;"> (${fmt(hours, 2)} שעות ÷ ${div} ÷ ${workDays} ימי עבודה${reflectionRangeText() ? ' · ' + reflectionRangeText() : ''})</span>
     </td>
   </tr>`;
 }
@@ -6195,7 +6197,7 @@ function recalcTekinaReportRow(tr, totalHours) {
   const target = (dailyVal !== null && workDays > 0) ? dailyVal * workDays : null;
   targetCell.textContent = target !== null ? fmtTekina(target) : '—';
   percentCell.textContent = (target !== null && target > 0) ? `${fmtTekina((totalHours / target) * 100)}%` : '—';
-  avgCell.textContent = workDays > 0 ? fmtTekina(totalHours / 9 / workDays) : '—';
+  avgCell.textContent = workDays > 0 ? fmtTekina(totalHours / (Number(tr.dataset.divisor) || 9) / workDays) : '—';
   renderTekinaForecast();
 }
 
@@ -6211,8 +6213,9 @@ function renderTekinaForecast() {
     const hours = Number(tr.dataset.hours) || 0;
     const dailyRaw = tr.querySelector('.tekina-daily-input').value;
     const workDays = Number(tr.querySelector('.tekina-workdays-input').value) || 0;
-    const forecast = workDays > 0 ? hours / 9 / workDays : null;
-    const target = dailyRaw === '' ? null : Number(dailyRaw) / 9;
+    const div = Number(tr.dataset.divisor) || 9;
+    const forecast = workDays > 0 ? hours / div / workDays : null;
+    const target = dailyRaw === '' ? null : Number(dailyRaw) / div;
     const color = (forecast === null || target === null) ? 'inherit' : (forecast >= target ? '#1E8449' : '#C0392B');
     return `<tr>
       <td style="font-weight:600;">${tr.dataset.label}</td>
@@ -6245,6 +6248,7 @@ async function loadTekinaReportItems() {
   totalCell.textContent = '';
   badge.textContent = '';
   try {
+    await loadTekinaDivisors();
     const { data: batches, error: batchErr } = await sb.from('reflection_batches')
       .select('id, label, created_at').order('created_at', { ascending: true });
     if (batchErr) throw batchErr;
@@ -6317,6 +6321,14 @@ function tekinaTrendLine(values) {
   return values.map((_, x) => Math.round((icept + slope * x) * 100) / 100);
 }
 const tekinaRound2 = n => Math.round(n * 100) / 100;
+// שעות לתקן לכל מחלקה - אותו שדה "שעות לתקן" (divisor_hours) מטאב תקינה שגם
+// הודעות הוואטסאפ משתמשות בו. ברירת מחדל 9; מאוחדת 7.5.
+let tekinaDivisorByFilter = new Map();
+async function loadTekinaDivisors() {
+  const { data } = await sb.from('tekina_settings').select('dept_filter, divisor_hours');
+  tekinaDivisorByFilter = new Map((data || []).filter(r => r.divisor_hours).map(r => [r.dept_filter, Number(r.divisor_hours)]));
+}
+const tekinaDivisor = deptFilter => tekinaDivisorByFilter.get(deptFilter) || 9;
 function tekinaNextMonthStart(monthKey) {
   const [y, m] = monthKey.split('-').map(Number);
   return m === 12 ? `${y + 1}-01-01` : `${y}-${String(m + 1).padStart(2, '0')}-01`;
@@ -6383,18 +6395,19 @@ async function openTekinaDailyChart(department) {
       days.push(d);
     }
   }
-  const values = days.map(d => tekinaRound2((byDate[d] || 0) * factor / 9));
+  const div = Number(tr.dataset.divisor) || 9;
+  const values = days.map(d => tekinaRound2((byDate[d] || 0) * factor / div));
   const trend = tekinaTrendLine(values);
   const dailyRaw = tr.querySelector('.tekina-daily-input').value;
-  const target = dailyRaw === '' ? null : tekinaRound2(Number(dailyRaw) / 9);
+  const target = dailyRaw === '' ? null : tekinaRound2(Number(dailyRaw) / div);
   const workDays = Number(tr.querySelector('.tekina-workdays-input').value) || 0;
-  const forecast = workDays > 0 ? displayedHours / 9 / workDays : null;
+  const forecast = workDays > 0 ? displayedHours / div / workDays : null;
 
   document.getElementById('tekinaChartTitle').textContent = `${tr.dataset.label} · ${tekinaMonthLabel(monthKey)}`;
   document.getElementById('tekinaChartSubtitle').textContent =
     `צפי ${forecast === null ? '—' : forecast.toFixed(1)} תקנים · יעד ${target === null ? '—' : target.toFixed(1)} · ${days.length} ימי עבודה`;
   document.getElementById('tekinaChartNote').textContent =
-    'כל עמודה = שעות נוכח לשכר באותו יום ÷ 9 (כולל חלק יחסי ממעבר השעות של החודש). ימי שישי, שבת וחג לא מוצגים כיום נפרד'
+    `כל עמודה = שעות נוכח לשכר באותו יום ÷ ${div} (כולל חלק יחסי ממעבר השעות של החודש). ימי שישי, שבת וחג לא מוצגים כיום נפרד`
     + (offHours > 0 ? ` (${fmtTekina(offHours)} שעות בימים האלה נכללות בצפי).` : '.');
   document.getElementById('tekinaChartOverlay').style.display = 'flex';
 
@@ -6445,8 +6458,8 @@ async function computeTekinaMonthSummary(monthKey, items) {
     const workDays = await computeEffectiveWorkDays(defaultWorkDays, rangeEnd, saved);
     out.set(item.department, {
       hours, workDays,
-      forecast: workDays > 0 ? tekinaRound2(hours / 9 / workDays) : null,
-      target: dailyVal === null || dailyVal === '' ? null : tekinaRound2(Number(dailyVal) / 9),
+      forecast: workDays > 0 ? tekinaRound2(hours / tekinaDivisor(item.dept_filter) / workDays) : null,
+      target: dailyVal === null || dailyVal === '' ? null : tekinaRound2(Number(dailyVal) / tekinaDivisor(item.dept_filter)),
     });
   }
   return out;
@@ -6638,6 +6651,7 @@ async function renderTekinaReportForMonth(monthKey) {
       tr.dataset.label = item.dept_label;
       tr.dataset.hours = displayedHours;
       tr.dataset.dept = item.department;
+      tr.dataset.divisor = tekinaDivisor(item.dept_filter);
       tekinaMonthSeries.set(item.department, { monthKey, byDate: computed.byDate, rawHours: computed.totalHours, displayedHours });
       tr.innerHTML = `
         <td style="font-weight:600;">${item.dept_label}</td>
@@ -6740,6 +6754,7 @@ async function loadTekinaByMonth() {
   const tbody = document.getElementById('tekinaByMonthTbody');
   tbody.innerHTML = '<tr><td colspan="2" class="muted">טוען…</td></tr>';
   try {
+    await loadTekinaDivisors();
     const { data: items, error: itemsErr } = await sb.from('tekina_report_items').select('*').order('sort_order');
     if (itemsErr) throw itemsErr;
     if (!items || !items.length) {
@@ -6787,7 +6802,7 @@ async function loadTekinaByMonth() {
         const saved = dailyByDept.get(item.department);
         const workDays = await computeEffectiveWorkDays(defaultWorkDays, rangeEnd, saved);
         const displayedHours = computed.totalHours + (adjustmentByDept.get(item.department) || 0);
-        if (workDays > 0) parts.push(`${tekinaMonthLabel(monthKey)}: ${fmtTekina(displayedHours / 9 / workDays)}`);
+        if (workDays > 0) parts.push(`${tekinaMonthLabel(monthKey)}: ${fmtTekina(displayedHours / tekinaDivisor(item.dept_filter) / workDays)}`);
       }
       const tr = document.createElement('tr');
       tr.innerHTML = `
