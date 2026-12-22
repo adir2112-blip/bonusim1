@@ -4647,11 +4647,24 @@ const HIDDEN_EMP_IDS = new Set([
 ]);
 const isHiddenEmp = id => HIDDEN_EMP_IDS.has(String(id).trim());
 
+// שיוך מחלקה קבוע שגובר על סינריון, מחודש מסוים (כל ימי החודש עוברים
+// למחלקה הזאת, ומעברי השעות שסינריון מייצר להם מתעלמים - IGNORED_EMP_IDS
+// ב-synerion-fetch). לנציגים שעברו מחלקה וסינריון עוד לא מסווג נכון.
+const EMP_DEPT_OVERRIDES = {
+  '315058461': { dept: 'מובמנט - מובמנט', from: '2026-12' }, // שילת רדה - עברה קבוע ממעוף
+  '306455171': { dept: 'פריפיט - מכירות', from: '2026-12' }, // קרן אורמן יהודה - עברה ממעוף (בסינריון בטעות פריפיט שירות)
+};
+function overrideDept(empId, monthKey, dept) {
+  const o = EMP_DEPT_OVERRIDES[String(empId).trim()];
+  return o && monthKey && monthKey >= o.from ? o.dept : dept;
+}
+
 function buildReflectionEmployees(parsedRows, date1904) {
   const byEmp = {};
   parsedRows.forEach(r => {
     if (isHiddenEmp(r.empId)) return;
-    if (!byEmp[r.empId]) byEmp[r.empId] = { empId: r.empId, firstName: r.firstName, lastName: r.lastName, dept: r.dept, days: [] };
+    if (!byEmp[r.empId]) byEmp[r.empId] = { empId: r.empId, firstName: r.firstName, lastName: r.lastName,
+      dept: overrideDept(r.empId, batchMonthKey(new Date().toISOString(), window.__nextReflectionBatchLabel), r.dept), days: [] };
     const emp = byEmp[r.empId];
     if (r.firstName) emp.firstName = r.firstName;
     if (r.lastName) emp.lastName = r.lastName;
@@ -5040,7 +5053,7 @@ async function loadReflectionBatchFromDb(batchId) {
       .sort((a, b) => a.date.localeCompare(b.date));
     const transfer = transferByEmpId[e.emp_id];
     return {
-      empId: e.emp_id, fullName: e.full_name, dept: e.department,
+      empId: e.emp_id, fullName: e.full_name, dept: overrideDept(e.emp_id, currentReflectionBatchMonth, e.department),
       dbId: e.id, token: e.token, sentAt: e.sent_at, openedAt: e.opened_at,
       approvedAt: e.approved_at, disputedAt: e.disputed_at, disputeNote: e.dispute_note,
       days,
@@ -5787,7 +5800,7 @@ function computeTekinaDeptHours(batchId, monthKey) {
     }
     const allEmps = [...(emps || []), ...leaverRows];
 
-    for (const e of allEmps) add(e.department, e, 0); // נציג בלי ימים עדיין נספר במחלקה הנוכחית
+    for (const e of allEmps) add(overrideDept(e.emp_id, monthKey, e.department), e, 0); // נציג בלי ימים עדיין נספר במחלקה הנוכחית
     if (allEmps.length) {
       const empById = new Map(allEmps.map(e => [e.id, e]));
       const days = await fetchAllRows(sb.from('reflection_days').select('employee_id, work_date, hours').in('employee_id', allEmps.map(e => e.id)));
@@ -5795,7 +5808,7 @@ function computeTekinaDeptHours(batchId, monthKey) {
         const e = empById.get(d.employee_id);
         if (!e) continue;
         const hit = (timeline.get(String(e.emp_id)) || []).find(t => t.end >= d.work_date);
-        add(hit ? hit.dept : e.department, e, Number(d.hours) || 0, d.work_date);
+        add(overrideDept(e.emp_id, monthKey, hit ? hit.dept : e.department), e, Number(d.hours) || 0, d.work_date);
       }
     }
     // ניקוי: נציג שכל ימיו שויכו למחלקה אחרת לא נשאר עם 0 שעות במחלקה הנוכחית
