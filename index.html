@@ -4636,9 +4636,21 @@ function parseReflectionFile(data) {
   return out;
 }
 
+// נציגות שהוצאו לגמרי מהמערכת (בקשת אדיר, 22.12.2026 - פרויקט משה"ב ספקים):
+// לא נשמרות בהעלאה, לא מוצגות בשיקוף שכר ולא נספרות בתקינה. אותה רשימה
+// גם ב-synerion-fetch (IGNORED_EMP_IDS) כדי שלא ייספרו במעברי שעות.
+const HIDDEN_EMP_IDS = new Set([
+  '27327139',  // מרי זרדאב
+  '320598493', // טיגסט גטו
+  '329698773', // אלישבע שושני
+  '323107235', // אירינה קולסניק
+]);
+const isHiddenEmp = id => HIDDEN_EMP_IDS.has(String(id).trim());
+
 function buildReflectionEmployees(parsedRows, date1904) {
   const byEmp = {};
   parsedRows.forEach(r => {
+    if (isHiddenEmp(r.empId)) return;
     if (!byEmp[r.empId]) byEmp[r.empId] = { empId: r.empId, firstName: r.firstName, lastName: r.lastName, dept: r.dept, days: [] };
     const emp = byEmp[r.empId];
     if (r.firstName) emp.firstName = r.firstName;
@@ -4991,7 +5003,8 @@ async function loadReflectionBatchFromDb(batchId) {
     .select('id, emp_id, full_name, department, phone, token, sent_at, opened_at, approved_at, disputed_at, dispute_note')
     .eq('batch_id', batchId);
   if (empErr) throw empErr;
-  const empIds = (empRows || []).map(e => e.id);
+  const hiddenDbIds = new Set((empRows || []).filter(e => isHiddenEmp(e.emp_id)).map(e => e.id));
+  const empIds = (empRows || []).filter(e => !hiddenDbIds.has(e.id)).map(e => e.id);
   let dayRows = [];
   if (empIds.length) {
     dayRows = await fetchAllRows(sb.from('reflection_days').select('*').in('employee_id', empIds));
@@ -5021,7 +5034,7 @@ async function loadReflectionBatchFromDb(batchId) {
     console.error('employee_hours_transfers not available yet:', err);
   }
 
-  reflectionEmployees = (empRows || []).map(e => {
+  reflectionEmployees = (empRows || []).filter(e => !hiddenDbIds.has(e.id)).map(e => {
     const days = (daysByEmp[e.id] || [])
       .map(d => ({ date: d.work_date, in: d.check_in, out: d.check_out, in2: d.check_in_2, out2: d.check_out_2, S: d.hours, T: d.leave_total, kind: d.kind }))
       .sort((a, b) => a.date.localeCompare(b.date));
@@ -5481,10 +5494,11 @@ async function computeExceptionAlerts() {
   if (!batches || !batches.length) return { batchLabel: null, alerts: [] };
   const batchId = batches[0].id;
 
-  const { data: empRows, error: empErr } = await sb.from('reflection_employees')
+  const { data: empRowsAll, error: empErr } = await sb.from('reflection_employees')
     .select('id, emp_id, full_name, department, phone').eq('batch_id', batchId);
   if (empErr) throw empErr;
-  const empIds = (empRows || []).map(e => e.id);
+  const empRows = (empRowsAll || []).filter(e => !isHiddenEmp(e.emp_id));
+  const empIds = empRows.map(e => e.id);
   if (!empIds.length) return { batchLabel: batches[0].label, alerts: [] };
 
   const dayRows = await fetchAllRows(sb.from('reflection_days').select('employee_id, work_date, kind').in('employee_id', empIds));
@@ -5739,8 +5753,9 @@ function computeTekinaDeptHours(batchId, monthKey) {
       }
     }
 
-    const { data: emps, error: eErr } = await sb.from('reflection_employees').select('id, emp_id, full_name, department').eq('batch_id', batchId);
+    const { data: empsAll, error: eErr } = await sb.from('reflection_employees').select('id, emp_id, full_name, department').eq('batch_id', batchId);
     if (eErr) throw eErr;
+    const emps = (empsAll || []).filter(e => !isHiddenEmp(e.emp_id));
     const result = new Map();
     const add = (dept, emp, hours, date) => {
       if (!result.has(dept)) result.set(dept, new Map());
@@ -5760,7 +5775,7 @@ function computeTekinaDeptHours(batchId, monthKey) {
       const histRows = await fetchAllRows(sb.from('reflection_employees').select('batch_id, emp_id').in('batch_id', relevant.map(b => b.id)));
       for (const r of histRows) {
         const key = String(r.emp_id);
-        if (inTarget.has(key)) continue;
+        if (inTarget.has(key) || isHiddenEmp(key)) continue;
         const prev = leaverBatchByEmp.get(key);
         if (!prev || orderByBatch.get(r.batch_id) > orderByBatch.get(prev)) leaverBatchByEmp.set(key, r.batch_id);
       }
