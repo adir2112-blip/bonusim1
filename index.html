@@ -4645,7 +4645,10 @@ const HIDDEN_EMP_IDS = new Set([
   '329698773', // אלישבע שושני
   '323107235', // אירינה קולסניק
 ]);
-const isHiddenEmp = id => HIDDEN_EMP_IDS.has(String(id).trim());
+// מחלקות שלא קשורות אלינו בכלל (אדיר, 22.12.2026) - הנציגים שלהן לא נשמרים,
+// לא מוצגים, לא מקבלים שיקוף שכר ולא נספרים.
+const HIDDEN_DEPTS = new Set(['פרטנר - מכירות']);
+const isHiddenEmp = (id, dept) => HIDDEN_EMP_IDS.has(String(id).trim()) || (!!dept && HIDDEN_DEPTS.has(String(dept).trim()));
 
 // שיוך מחלקה קבוע שגובר על סינריון, מחודש מסוים (כל ימי החודש עוברים
 // למחלקה הזאת, ומעברי השעות שסינריון מייצר להם מתעלמים - IGNORED_EMP_IDS
@@ -4662,7 +4665,7 @@ function overrideDept(empId, monthKey, dept) {
 function buildReflectionEmployees(parsedRows, date1904) {
   const byEmp = {};
   parsedRows.forEach(r => {
-    if (isHiddenEmp(r.empId)) return;
+    if (isHiddenEmp(r.empId, r.dept)) return;
     if (!byEmp[r.empId]) byEmp[r.empId] = { empId: r.empId, firstName: r.firstName, lastName: r.lastName,
       dept: overrideDept(r.empId, batchMonthKey(new Date().toISOString(), window.__nextReflectionBatchLabel), r.dept), days: [] };
     const emp = byEmp[r.empId];
@@ -5016,7 +5019,7 @@ async function loadReflectionBatchFromDb(batchId) {
     .select('id, emp_id, full_name, department, phone, token, sent_at, opened_at, approved_at, disputed_at, dispute_note')
     .eq('batch_id', batchId);
   if (empErr) throw empErr;
-  const hiddenDbIds = new Set((empRows || []).filter(e => isHiddenEmp(e.emp_id)).map(e => e.id));
+  const hiddenDbIds = new Set((empRows || []).filter(e => isHiddenEmp(e.emp_id, e.department)).map(e => e.id));
   const empIds = (empRows || []).filter(e => !hiddenDbIds.has(e.id)).map(e => e.id);
   let dayRows = [];
   if (empIds.length) {
@@ -5510,7 +5513,7 @@ async function computeExceptionAlerts() {
   const { data: empRowsAll, error: empErr } = await sb.from('reflection_employees')
     .select('id, emp_id, full_name, department, phone').eq('batch_id', batchId);
   if (empErr) throw empErr;
-  const empRows = (empRowsAll || []).filter(e => !isHiddenEmp(e.emp_id));
+  const empRows = (empRowsAll || []).filter(e => !isHiddenEmp(e.emp_id, e.department));
   const empIds = empRows.map(e => e.id);
   if (!empIds.length) return { batchLabel: batches[0].label, alerts: [] };
 
@@ -5768,7 +5771,7 @@ function computeTekinaDeptHours(batchId, monthKey) {
 
     const { data: empsAll, error: eErr } = await sb.from('reflection_employees').select('id, emp_id, full_name, department').eq('batch_id', batchId);
     if (eErr) throw eErr;
-    const emps = (empsAll || []).filter(e => !isHiddenEmp(e.emp_id));
+    const emps = (empsAll || []).filter(e => !isHiddenEmp(e.emp_id, e.department));
     const result = new Map();
     const add = (dept, emp, hours, date) => {
       if (!result.has(dept)) result.set(dept, new Map());
@@ -5796,7 +5799,7 @@ function computeTekinaDeptHours(batchId, monthKey) {
     const leaverRows = [];
     for (const [empId, bId] of leaverBatchByEmp) {
       const { data } = await sb.from('reflection_employees').select('id, emp_id, full_name, department').eq('batch_id', bId).eq('emp_id', empId);
-      leaverRows.push(...(data || []));
+      leaverRows.push(...(data || []).filter(e => !isHiddenEmp(e.emp_id, e.department)));
     }
     const allEmps = [...(emps || []), ...leaverRows];
 
