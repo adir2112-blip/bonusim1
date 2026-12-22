@@ -4846,7 +4846,7 @@ function renderReflectionSummaryRow(list) {
   const worked = views.reduce((s, e) => s + (e.workedDays || 0), 0);
   const leave = views.reduce((s, e) => s + (e.leaveDays || 0), 0);
   const transfer = views.reduce((s, e) => s + (Number(e.transferHours) || 0), 0);
-  const div = item ? tekinaDivisor(item.dept_filter) : 9;
+  const div = item ? tekinaDivisor(item.dept_filter, monthKey) : 9;
   const tekanim = workDays > 0 ? hours / div / workDays : null;
   const td = 'style="font-weight:800; background:var(--accent-movement-bg); border-top:2px solid #1E8449;"';
   tfoot.innerHTML = `<tr>
@@ -5842,7 +5842,13 @@ async function computeTekinaForDept(setting) {
   const allEmpIds = (allEmps || []).map(e => e.id);
   if (!allEmpIds.length) return { batchLabel: batches[0].label, empty: true };
 
-  const excludeNames = new Set((setting.exclude_names || []).map(n => n.trim()));
+  // רשימת "עובדים שסיננת" אחת: אם למחלקה יש שורה בדוח תקינה אדיר, הרשימה
+  // שלו (כולל סינון לפי חודש) קובעת גם כאן - אחרת הלשונית והדוח הציגו שעות
+  // שונות (ג'וליאן סונן רק בדוח: 818 מול 686 בפריפיט, 12/2026).
+  const { data: reportItem } = await sb.from('tekina_report_items').select('department, exclude_names').eq('dept_filter', setting.dept_filter).maybeSingle();
+  const excludeNames = reportItem
+    ? activeTekinaExcludeNames(reportItem, monthKey)
+    : new Set((setting.exclude_names || []).map(n => n.trim()));
   const deptHours = await computeTekinaDeptHours(batchId, monthKey);
   const deptEmps = [...(deptHours.get(setting.dept_filter) || new Map()).values()];
   const includedEmps = deptEmps.filter(e => !excludeNames.has(e.name));
@@ -5868,7 +5874,6 @@ async function computeTekinaForDept(setting) {
   // נעשית לפי dept_filter, שהוא אותו ערך בשני המקומות לאותה מחלקה אמיתית.
   let workDays = rawWorkDays;
   let displayedHours = totalHours;
-  const { data: reportItem } = await sb.from('tekina_report_items').select('department').eq('dept_filter', setting.dept_filter).maybeSingle();
   if (reportItem) {
     const { data: savedDaily } = await sb.from('tekina_report_daily').select('workdays, workdays_baseline_date').eq('department', reportItem.department).eq('month', monthKey).maybeSingle();
     workDays = await computeEffectiveWorkDays(rawWorkDays, rangeEnd, savedDaily);
@@ -5881,7 +5886,8 @@ async function computeTekinaForDept(setting) {
     displayedHours = totalHours + adjustment;
   }
 
-  const actual = workDays > 0 ? (displayedHours / workDays / (setting.divisor_hours || 9)) : 0;
+  if (!tekinaDivisorByFilter.size) await loadTekinaDivisors();
+  const actual = workDays > 0 ? (displayedHours / workDays / tekinaDivisor(setting.dept_filter, monthKey)) : 0;
   const percent = setting.target_employees > 0 ? (actual / setting.target_employees) * 100 : 0;
 
   return {
@@ -6328,7 +6334,13 @@ async function loadTekinaDivisors() {
   const { data } = await sb.from('tekina_settings').select('dept_filter, divisor_hours');
   tekinaDivisorByFilter = new Map((data || []).filter(r => r.divisor_hours).map(r => [r.dept_filter, Number(r.divisor_hours)]));
 }
-const tekinaDivisor = deptFilter => tekinaDivisorByFilter.get(deptFilter) || 9;
+// החודש שממנו "שעות לתקן" שונה מ-9 חל (חודשים קודמים נשארים לפי 9 - אדיר, 22.12.2026)
+const TEKINA_DIVISOR_FROM = { 'מובמנט - מאוחדת': '2026-12' };
+const tekinaDivisor = (deptFilter, monthKey) => {
+  const from = TEKINA_DIVISOR_FROM[deptFilter];
+  if (from && monthKey && monthKey < from) return 9;
+  return tekinaDivisorByFilter.get(deptFilter) || 9;
+};
 function tekinaNextMonthStart(monthKey) {
   const [y, m] = monthKey.split('-').map(Number);
   return m === 12 ? `${y + 1}-01-01` : `${y}-${String(m + 1).padStart(2, '0')}-01`;
@@ -6458,8 +6470,8 @@ async function computeTekinaMonthSummary(monthKey, items) {
     const workDays = await computeEffectiveWorkDays(defaultWorkDays, rangeEnd, saved);
     out.set(item.department, {
       hours, workDays,
-      forecast: workDays > 0 ? tekinaRound2(hours / tekinaDivisor(item.dept_filter) / workDays) : null,
-      target: dailyVal === null || dailyVal === '' ? null : tekinaRound2(Number(dailyVal) / tekinaDivisor(item.dept_filter)),
+      forecast: workDays > 0 ? tekinaRound2(hours / tekinaDivisor(item.dept_filter, monthKey) / workDays) : null,
+      target: dailyVal === null || dailyVal === '' ? null : tekinaRound2(Number(dailyVal) / tekinaDivisor(item.dept_filter, monthKey)),
     });
   }
   return out;
@@ -6651,7 +6663,7 @@ async function renderTekinaReportForMonth(monthKey) {
       tr.dataset.label = item.dept_label;
       tr.dataset.hours = displayedHours;
       tr.dataset.dept = item.department;
-      tr.dataset.divisor = tekinaDivisor(item.dept_filter);
+      tr.dataset.divisor = tekinaDivisor(item.dept_filter, monthKey);
       tekinaMonthSeries.set(item.department, { monthKey, byDate: computed.byDate, rawHours: computed.totalHours, displayedHours });
       tr.innerHTML = `
         <td style="font-weight:600;">${item.dept_label}</td>
@@ -6802,7 +6814,7 @@ async function loadTekinaByMonth() {
         const saved = dailyByDept.get(item.department);
         const workDays = await computeEffectiveWorkDays(defaultWorkDays, rangeEnd, saved);
         const displayedHours = computed.totalHours + (adjustmentByDept.get(item.department) || 0);
-        if (workDays > 0) parts.push(`${tekinaMonthLabel(monthKey)}: ${fmtTekina(displayedHours / tekinaDivisor(item.dept_filter) / workDays)}`);
+        if (workDays > 0) parts.push(`${tekinaMonthLabel(monthKey)}: ${fmtTekina(displayedHours / tekinaDivisor(item.dept_filter, monthKey) / workDays)}`);
       }
       const tr = document.createElement('tr');
       tr.innerHTML = `
